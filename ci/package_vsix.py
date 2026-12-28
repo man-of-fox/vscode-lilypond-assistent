@@ -17,6 +17,7 @@ CONTENT_TYPES = {
     ".ly": "text/plain",
     ".md": "text/markdown",
     ".svg": "image/svg+xml",
+    ".txt": "text/plain",
     ".vsixmanifest": "text/xml",
 }
 
@@ -40,6 +41,7 @@ def manifest(package):
   <Assets>
     <Asset Type="Microsoft.VisualStudio.Code.Manifest" Path="extension/package.json" Addressable="true" />
     <Asset Type="Microsoft.VisualStudio.Services.Content.Details" Path="extension/README.md" Addressable="true" />
+    <Asset Type="Microsoft.VisualStudio.Services.Content.License" Path="extension/LICENSE.txt" Addressable="true" />
   </Assets>
 </PackageManifest>
 """
@@ -83,14 +85,18 @@ def package_vsix(output_dir, tag=None):
         if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9.\-+]*", package[key]):
             raise ValueError(f"Invalid extension metadata: {key}")
 
+    license_text = (ROOT / "LICENSE").read_bytes()
     output_dir.mkdir(parents=True, exist_ok=True)
     target = output_dir / f'{package["name"]}-{package["version"]}.vsix'
     with ZipFile(target, "w") as archive:
         add_entry(archive, "extension.vsixmanifest", manifest(package))
         add_entry(archive, "[Content_Types].xml", content_types())
+        add_entry(archive, "extension/LICENSE.txt", license_text)
         for file in sorted(EXTENSION.rglob("*")):
             relative = file.relative_to(EXTENSION)
-            if any(part.startswith(".") or part == "node_modules" for part in relative.parts):
+            if relative == Path("LICENSE.txt") or any(
+                part.startswith(".") or part == "node_modules" for part in relative.parts
+            ):
                 continue
             if file.is_file() and not file.is_symlink() and file.suffix in CONTENT_TYPES:
                 content = file.read_bytes()

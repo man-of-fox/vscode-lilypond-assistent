@@ -72,3 +72,7 @@ Das Notensymbol in der VS-Code-Aktivitätsleiste öffnet **LilyPond** mit den Be
 Die gemeinsame Übebibliothek meldet Abweichungen zwischen Stimmen beim Rendern im LilyPond-Protokoll. Die automatische Übernahme ist für einfache Volta-Blöcke mit eindeutigen Grenzen gedacht. Verschachtelte Wiederholungen, alternative Endungen und Wechseltexte bleiben zur manuellen Bearbeitung. [Dokumentation zu Wiederholungen und Liedtext](../Bibliothek/README-rehearsal-tools.md#mehrere-strophen)
 
 Für einen lokalen VSIX-Build vom Repository-Stamm aus `python3 ci/package_vsix.py` ausführen. Die Datei entsteht im Verzeichnis `dist/`. Der Build verwendet die Python-Standardbibliothek.
+
+## Lizenz
+
+Der LilyPond-Assistent steht unter der [MIT-Lizenz](LICENSE). Der Lizenztext ist auch in der VSIX enthalten.
