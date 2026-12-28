@@ -1,0 +1,6 @@
+{
+  "name": "LilyPond – Partiturassistent",
+  "icon": "music",
+  "settings": "{\"settings\": \"{\\n  \\\"workbench.startupEditor\\\": \\\"none\\\",\\n  \\\"workbench.editorAssociations\\\": {\\n    \\\"*.pdf\\\": \\\"lilypondStudio.pdfPreview\\\"\\n  },\\n  \\\"lilypondStudio.executablePath\\\": \\\"lilypond\\\",\\n  \\\"lilypondStudio.engraveOnSave\\\": true\\n}\\n\"}",
+  "extensions": "[\n  {\n    \"identifier\": {\n      \"id\": \"tuftyindigo.lilypond-studio\"\n    }\n  },\n  {\n    \"identifier\": {\n      \"id\": \"jeandeaual.scheme\"\n    }\n  },\n  {\n    \"identifier\": {\n      \"id\": \"jeandeaual.lilypond-syntax\"\n    }\n  },\n  {\n    \"identifier\": {\n      \"id\": \"lhl2617.lilypond-pdf-preview\"\n    }\n  },\n  {\n    \"identifier\": {\n      \"id\": \"lhl2617.lilypond-formatter\"\n    }\n  },\n  {\n    \"identifier\": {\n      \"id\": \"lhl2617.lilypond-snippets\"\n    }\n  },\n  {\n    \"identifier\": {\n      \"id\": \"lhl2617.vslilypond\"\n    }\n  },\n  {\n    \"identifier\": {\n      \"id\": \"openai.codex-audio\"\n    }\n  },\n  {\n    \"identifier\": {\n      \"id\": \"openai.chatgpt\"\n    }\n  }\n]"
+}

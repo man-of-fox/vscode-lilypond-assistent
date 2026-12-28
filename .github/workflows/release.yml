@@ -1,0 +1,92 @@
+name: LilyPond-Assistent
+
+on:
+  push:
+    branches:
+      - '**'
+    tags:
+      - '**'
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    if: github.event.deleted != true
+    runs-on: ubuntu-latest
+    outputs:
+      archive: ${{ steps.build.outputs.archive }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - name: JavaScript und JSON prüfen
+        run: sh ci/check.sh
+
+      - name: VSIX aus Versionstag bauen
+        id: build
+        if: github.event_name == 'push' && github.ref_type == 'tag' && github.event.created == true
+        env:
+          PYTHONPATH: ci
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          python3 - <<'PY'
+          import os
+          from pathlib import Path
+          from package_vsix import package_vsix, release_version
+
+          tag = os.environ["GITHUB_REF_NAME"]
+          if release_version(tag) is not None:
+              archive = package_vsix(Path("dist"), tag)
+              with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+                  print(f"archive={archive.as_posix()}", file=output)
+          PY
+
+      - name: VSIX als Artefakt ablegen
+        if: steps.build.outputs.archive != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: lilypond-assistent-vsix
+          path: ${{ steps.build.outputs.archive }}
+          if-no-files-found: error
+
+  publish-marketplace:
+    if: needs.check.outputs.archive != ''
+    needs: check
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Geschützten Release-Tag prüfen
+        env:
+          REF_PROTECTED: ${{ github.ref_protected }}
+        run: |
+          if [ "$REF_PROTECTED" != true ]; then
+            echo "::error::Marketplace-Releases benötigen ein aktives GitHub-Regelset für Release-Tags."
+            exit 1
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: lilypond-assistent-vsix
+          path: dist
+
+      - name: VSIX per OIDC im Marketplace veröffentlichen
+        run: sh ci/publish_marketplace.sh --oidc

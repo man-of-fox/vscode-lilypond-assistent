@@ -1,0 +1,174 @@
+{
+  "name": "lilypond-assistent",
+  "displayName": "LilyPond-Assistent",
+  "description": "Ein Assistent, der das Erstellen und Bearbeiten von LilyPond-Dateien vereinfacht.",
+  "publisher": "GPeSoS",
+  "version": "0.4.0",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Other",
+    "Snippets"
+  ],
+  "main": "./extension.js",
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false
+    }
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "lilypondAssistent.create",
+        "title": "Neue Partitur",
+        "category": "LilyPond-Assistent"
+      },
+      {
+        "command": "lilypondAssistent.add",
+        "title": "Stimmen hinzufügen",
+        "category": "LilyPond-Assistent"
+      },
+      {
+        "command": "lilypondAssistent.remove",
+        "title": "Stimmen entfernen",
+        "category": "LilyPond-Assistent"
+      },
+      {
+        "command": "lilypondAssistent.transpose",
+        "title": "Tonhöhe der Partitur ändern",
+        "category": "LilyPond-Assistent"
+      },
+      {
+        "command": "lilypondAssistent.exportTranspose",
+        "title": "Transponierte Ausgabe erstellen",
+        "category": "LilyPond-Assistent"
+      },
+      {
+        "command": "lilypondAssistent.migrate",
+        "title": "Partitur standardisieren",
+        "category": "LilyPond-Assistent"
+      },
+      {
+        "command": "lilypondAssistent.publish",
+        "title": "Partitur veröffentlichen",
+        "category": "LilyPond-Assistent"
+      },
+      {
+        "command": "lilypondAssistent.createFromSidebar",
+        "title": "Neue Partitur",
+        "category": "LilyPond-Assistent",
+        "icon": "$(new-file)"
+      },
+      {
+        "command": "lilypondAssistent.refreshScores",
+        "title": "Partitur-Browser aktualisieren",
+        "category": "LilyPond-Assistent",
+        "icon": "$(refresh)"
+      },
+      {
+        "command": "lilypondAssistent.breaks",
+        "title": "Umbrüche konfigurieren",
+        "category": "LilyPond-Assistent"
+      },
+      {
+        "command": "lilypondAssistent.measureHints",
+        "title": "Taktnummern im Editor ein-/ausblenden",
+        "category": "LilyPond-Assistent"
+      },
+      {
+        "command": "lilypondAssistent.syncRepeats",
+        "title": "Wiederholungen übernehmen",
+        "category": "LilyPond-Assistent"
+      },
+      {
+        "command": "lilypondAssistent.syncTiming",
+        "title": "Tonart und Tempo abgleichen",
+        "category": "LilyPond-Assistent"
+      },
+      {
+        "command": "lilypondAssistent.checkUpdates",
+        "title": "Nach Updates suchen",
+        "category": "LilyPond-Assistent"
+      }
+    ],
+    "snippets": [
+      {
+        "language": "lilypond",
+        "path": "./snippets/lilypond.json"
+      }
+    ],
+    "configuration": {
+      "title": "LilyPond-Assistent",
+      "properties": {
+        "lilypondAssistent.executable": {
+          "type": "string",
+          "default": "",
+          "description": "Pfad zu LilyPond. Leer übernimmt die Einstellung von LilyPond Studio oder verwendet lilypond aus PATH."
+        },
+        "lilypondAssistent.rehearsalLibrary": {
+          "type": "string",
+          "default": "",
+          "description": "Absoluter Pfad zu rehearsal-tools.ily. Leer sucht im Stückordner und in der gemeinsamen frescobaldi-Bibliothek."
+        },
+        "lilypondAssistent.checkUpdatesOnActivation": {
+          "type": "boolean",
+          "default": false,
+          "scope": "application",
+          "description": "Prüft beim Aktivieren des Assistenten auf eine neuere VSIX auf GitLab Pages."
+        }
+      }
+    },
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "lilypondAssistent",
+          "title": "LilyPond",
+          "icon": "media/music.svg"
+        }
+      ]
+    },
+    "views": {
+      "lilypondAssistent": [
+        {
+          "id": "lilypondAssistent.scores",
+          "name": "Partituren",
+          "icon": "media/music.svg"
+        },
+        {
+          "id": "lilypondAssistent.editing",
+          "name": "Bearbeiten",
+          "icon": "media/music.svg"
+        }
+      ]
+    },
+    "viewsWelcome": [
+      {
+        "view": "lilypondAssistent.scores",
+        "contents": "Öffne einen Projektordner, um LilyPond-Partituren zu sehen."
+      }
+    ],
+    "menus": {
+      "view/item/context": [
+        {
+          "command": "lilypondAssistent.createFromSidebar",
+          "when": "view == lilypondAssistent.scores && viewItem == root",
+          "group": "inline"
+        }
+      ],
+      "view/title": [
+        {
+          "command": "lilypondAssistent.refreshScores",
+          "when": "view == lilypondAssistent.scores",
+          "group": "navigation"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "lilypondAssistent.createFromSidebar",
+          "when": "false"
+        }
+      ]
+    }
+  }
+}

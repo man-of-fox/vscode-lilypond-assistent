@@ -1,0 +1,4 @@
+/dist/
+/public/
+/*.vsix
+.DS_Store

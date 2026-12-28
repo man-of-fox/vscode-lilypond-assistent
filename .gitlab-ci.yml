@@ -1,0 +1,70 @@
+workflow:
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_COMMIT_TAG'
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+    - if: '$CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS && $CI_PIPELINE_SOURCE == "push"'
+      when: never
+    - if: '$CI_COMMIT_BRANCH'
+
+stages:
+  - check
+  - build
+  - deploy
+
+default:
+  image: harbor.kc01.goeppel.eu/kc01/docker.io/library/python:3-slim
+
+check:
+  stage: check
+  image: harbor.kc01.goeppel.eu/kc01/docker.io/library/node:24-bookworm-slim
+  script:
+    - sh ci/check.sh
+
+build-vsix:
+  stage: build
+  rules: &version_tags
+    - if: '$CI_COMMIT_TAG =~ /^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/'
+  script:
+    - python3 ci/package_vsix.py --tag "$CI_COMMIT_TAG" --out dist
+  artifacts:
+    name: "lilypond-assistent-${CI_COMMIT_REF_SLUG}-${CI_COMMIT_SHORT_SHA}"
+    paths:
+      - dist/*.vsix
+    expire_in: 30 days
+
+publish-marketplace:
+  stage: deploy
+  image: harbor.kc01.goeppel.eu/kc01/docker.io/library/node:24-bookworm-slim
+  needs:
+    - job: build-vsix
+      artifacts: true
+  rules:
+    - if: '$CI_COMMIT_REF_PROTECTED == "true" && $CI_COMMIT_TAG =~ /^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/'
+      when: manual
+      allow_failure: true
+  resource_group: vscode-marketplace
+  environment:
+    name: vscode-marketplace
+    url: https://marketplace.visualstudio.com/items?itemName=gpesos.lilypond-assistent
+  variables:
+    NPM_CONFIG_REGISTRY: https://npm-cache.kc01.goeppel.eu
+  script:
+    - sh ci/publish_marketplace.sh
+
+deploy-pages:
+  stage: deploy
+  needs:
+    - job: build-vsix
+      artifacts: true
+  rules: *version_tags
+  resource_group: gitlab-pages
+  script:
+    - python3 ci/publish_pages.py
+  pages: true
+  artifacts:
+    paths:
+      - public/
+  environment:
+    name: gitlab-pages
+    url: $CI_PAGES_URL

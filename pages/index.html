@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>LilyPond-Assistent für VS Code</title>
+  <style>
+    :root { color-scheme: light dark; font-family: system-ui, sans-serif; line-height: 1.65; }
+    body { margin: 0; padding: 3rem 1.25rem; }
+    main { max-width: 42rem; margin-inline: auto; }
+    h1 { line-height: 1.2; text-wrap: balance; }
+    li { margin-block: .5rem; }
+    li:first-child a[download] { font-weight: 650; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>LilyPond-Assistent für VS Code</h1>
+    <p>Ein Assistent, der das Erstellen und Bearbeiten von LilyPond-Dateien vereinfacht.</p>
+    <p><a href="./latest.vsix" download>Aktuelle Erweiterung herunterladen</a></p>
+    <h2>Veröffentlichte Versionen</h2>
+    <ul>
+@RELEASES@
+    </ul>
+    <h2>VS-Code-Profil</h2>
+    <p><a href="./LilyPond.code-profile" download>LilyPond.code-profile herunterladen</a></p>
+    <p>Zieh die Profildatei aus dem Dateimanager in den Editorbereich von VS Code und klicke in der Profilvorschau auf <strong>Create</strong>.</p>
+    <h2>Erweiterung installieren</h2>
+    <p>Öffne in VS Code die Befehlspalette, wähle <strong>Extensions: Install from VSIX…</strong> und öffne die heruntergeladene Datei.</p>
+    <p>Für die Notenausgabe werden LilyPond und die gemeinsame Bibliothek <code>rehearsal-tools.ily</code> benötigt.</p>
+  </main>
+</body>
+</html>

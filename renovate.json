@@ -1,0 +1,17 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "packageRules": [
+    {
+      "matchManagers": ["gitlabci"],
+      "matchDatasources": ["docker"],
+      "matchPackageNames": [
+        "harbor.kc01.goeppel.eu/kc01/docker.io/library/python",
+        "harbor.kc01.goeppel.eu/kc01/docker.io/library/node"
+      ],
+      "pinDigests": false,
+      "prCreation": "immediate",
+      "minimumReleaseAge": "0 days",
+      "dependencyDashboardApproval": false
+    }
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  "LilyPond Notenblock": {
+    "prefix": "ly-noten",
+    "body": ["${1:stimme} = \\relative ${2:c'} {", "  \\clef \"${3:treble}\"", "  $0", "}"],
+    "description": "Benannter Notenblock"
+  },
+  "LilyPond Liedtext": {
+    "prefix": "ly-text",
+    "body": ["${1:stimmenText} = \\lyricmode {", "  $0", "}"],
+    "description": "Benannter Liedtext"
+  }
+}
