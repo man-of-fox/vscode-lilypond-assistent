@@ -8,6 +8,8 @@ const { randomUUID } = require('node:crypto');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const score = require('./score');
+const format = require('./score-format');
+const { version: assistantVersion } = require('./package.json');
 const { inspect } = require('./import-score');
 const { replaceScore } = require('./replace');
 const { registerSidebar, stem } = require('./sidebar');
@@ -136,6 +138,21 @@ async function createFromBrowser(context, sidebar, root) {
   });
 }
 
+const keyChoices = score.keys.map(([note, mode]) => ({
+  label: note + (mode === 'major' ? ' · Dur' : ' · Moll'), note, mode,
+}));
+
+function layoutFor(uri) {
+  return vscode.workspace.getConfiguration('lilypondAssistent', uri).get('partLayout', 'paired');
+}
+
+function stamp(config, uri, refresh = false) {
+  if (refresh) config.layout = layoutFor(uri);
+  else config.layout ??= 'paired';
+  config.assistantVersion = assistantVersion;
+  config.order = score.partOrder(config);
+}
+
 async function create(context, target) {
   const title = target?.title ?? await input('Titel der neuen Partitur', '', value =>
     value.trim() && !/[\x00-\x1f]/.test(value) ? null : 'Bitte einen Titel eingeben.');
@@ -155,9 +172,7 @@ async function create(context, target) {
     : [...score.presets[preset]];
   if (preset !== custom && await choose(['Ohne Klavier', 'Mit Klavier'], 'Begleitung') === 'Mit Klavier') ids.push('piano');
   const verses = ids.some(id => id !== 'piano') ? await textBlocks() : 0;
-  const key = await choose(score.keys.map(([note, mode]) => ({
-    label: note + (mode === 'major' ? ' · Dur' : ' · Moll'), note, mode,
-  })), 'Tonart');
+  const key = await choose(keyChoices, 'Tonart');
   const time = await choose(['4/4', '3/4', '2/4', '6/8', '3/8', '2/2', '9/8', '12/8'], 'Taktart');
   const bpm = Number(await bpmInput());
   const current = ui.activeTextEditor?.document.uri;
@@ -171,15 +186,17 @@ async function create(context, target) {
     });
   if (!destination) throw cancelled;
   if (destination.scheme !== 'file' || !/\.ly$/i.test(destination.fsPath)) throw new Error('Bitte eine lokale .ly-Datei wählen.');
-  const config = score.state('assistent');
+  const config = score.state('la');
   config.library = await rehearsalLibrary(destination.fsPath);
   ensureLibrary(config);
-  const global = config.prefix + 'global';
+  const global = config.global = score.variable(config, 'global');
   let template = await fs.readFile(context.asAbsolutePath('templates/chor.ly'), 'utf8');
   const values = { TITLE: score.quote(title), GLOBAL: global, KEY: key.note + ' \\' + key.mode, TIME: time, TEMPO: bpm };
   template = template.replace(/@([A-Z]+)@/g, (marker, name) => values[name] ?? marker);
   const blocks = ids.map(id => score.addPart(config, id, verses, global, time));
-  const prelude = attachLibrary(config, template + '\n' + blocks.join('\n\n') + '\n');
+  config.initial = { key: [key.note, key.mode], time, bpm };
+  stamp(config, destination, true);
+  const prelude = attachLibrary(config, format.arrange(template + '\n' + blocks.join('\n\n') + '\n', config).source);
   await fs.writeFile(destination.fsPath, score.serialize(config, prelude), { flag: 'wx' });
   await ui.showTextDocument(destination);
 }
@@ -193,43 +210,109 @@ async function editScore(editor, version, config, prelude) {
   ))) throw new Error('Die Partitur konnte nicht bearbeitet werden.');
 }
 
+async function addToOrder(config, ids, active) {
+  const first = 'An den Anfang der jeweiligen Rubrik';
+  const last = 'Ans Ende der jeweiligen Rubrik';
+  const individual = 'Position je Stimme festlegen';
+  const order = score.partOrder(config).filter(id => !ids.includes(id));
+  const pending = score.partOrder(config).filter(id => ids.includes(id));
+  if (!pending.some(id => active.some(other => score.group(id) === score.group(other)))) return [...order, ...pending];
+  const placement = await choose([last, first, individual], 'Position der hinzugefügten Stimmen');
+  if (placement === first) return [...pending, ...order];
+  if (placement === last) return [...order, ...pending];
+  for (const id of pending) {
+    const peers = order.filter(other => score.group(other) === score.group(id) && !config.parts[other].inactive);
+    const choices = [
+      { label: 'Am Ende der Rubrik', before: null },
+      ...peers.map(before => ({ label: 'Vor ' + score.roles[before][0], before })),
+    ];
+    const { before } = await choose(choices, score.group(id) + ' · Position für ' + score.roles[id][0]);
+    order.splice(before ? order.indexOf(before) : order.length, 0, id);
+  }
+  return order;
+}
+
 async function changeParts(add) {
   const editor = activeScore();
   const version = editor.document.version;
   const { config, prelude } = score.read(editor.document.getText());
-  const active = Object.keys(score.roles).filter(id => config.parts[id] && !config.parts[id].inactive);
+  const active = score.partOrder(config).filter(id => !config.parts[id].inactive);
   const ids = await selectedRoles(
     add ? Object.keys(score.roles).filter(id => !active.includes(id)) : active,
     add ? 'Stimmen hinzufügen oder wieder aktivieren' : 'Stimmen aus der Ausgabe entfernen',
   );
   if (!add && ids.length === active.length) throw new Error('Mindestens eine Stimme oder das Klavier muss aktiv bleiben.');
+  if (!add) {
+    const remove = 'Auch Noten- und Textdefinitionen entfernen';
+    const action = await choose(['Nur aus der Ausgabe entfernen', remove], 'Umfang der Entfernung');
+    if (action !== remove) {
+      ids.forEach(id => { config.parts[id].inactive = true; });
+      await editScore(editor, version, config, prelude);
+      return;
+    }
+    const result = format.remove(prelude, config, ids);
+    const confirmation = 'Definitionen entfernen';
+    if (await ui.showWarningMessage('Noten und Texte der ausgewählten Stimmen aus der Datei entfernen?', {
+      modal: true, detail: result.kept.length ? 'Weiterhin benötigt oder nicht eindeutig: ' + result.kept.join(', ') : undefined,
+    }, confirmation) !== confirmation) throw cancelled;
+    ids.forEach(id => { delete config.parts[id]; });
+    if (config.order) config.order = config.order.filter(id => !ids.includes(id));
+    await editScore(editor, version, config, result.source);
+    return;
+  }
+  const normalized = config.format === 2 ? format.shorten(prelude, config) : prelude;
   const fresh = ids.filter(id => !config.parts[id]);
   const verses = fresh.some(id => id !== 'piano') ? await textBlocks() : 0;
-  const global = config.prefix + 'global';
-  const hasGlobal = new RegExp('^' + global + '\\s*=', 'm').test(prelude);
-  const time = hasGlobal && /\\time\s+(\d+\/\d+)/.exec(prelude)?.[1];
-  const blocks = fresh.map(id => score.addPart(config, id, verses, hasGlobal ? global : null, time));
-  ids.forEach(id => { config.parts[id].inactive = !add; });
-  const updated = blocks.length ? prelude.trimEnd() + '\n\n' + blocks.join('\n\n') + '\n' : prelude;
-  await editScore(editor, version, config, updated);
+  const global = config.global ?? score.variable(config, 'global');
+  const hasGlobal = new RegExp('^' + global + '\\s*=', 'm').test(normalized);
+  const time = hasGlobal && (/\\time\s+(\d+\/\d+)/.exec(normalized)?.[1] ?? config.initial?.time);
+  const reserved = new Set([...normalized.matchAll(/^([a-zA-Z][a-zA-Z_-]*)\s*=/gm)].map(match => match[1]));
+  const blocks = fresh.map(id => score.addPart(config, id, verses, hasGlobal ? global : null, time, reserved));
+  config.order = await addToOrder(config, ids, active);
+  ids.forEach(id => { config.parts[id].inactive = false; });
+  stamp(config, editor.document.uri);
+  const updated = blocks.length ? normalized.trimEnd() + '\n\n' + blocks.join('\n\n') + '\n' : normalized;
+  const result = format.arrange(updated, config);
+  await editScore(editor, version, config, result.source);
+  if (result.conflicts) await ui.showWarningMessage('Die Stimmen wurden eingerichtet. Abhängige LilyPond-Definitionen behalten ihre bisherige Reihenfolge.');
 }
 
-async function interval(current) {
-  const value = await input('Transpositionsintervall', current?.join(' ') ?? 'c d',
-    value => {
-      const notes = value.trim().split(/\s+/);
-      return value.trim() === '' || notes.length === 2 && notes.every(note => score.pitch.test(note))
-        ? null : 'Bitte zwei LilyPond-Töne eingeben, z. B. c d, c bes, oder c c\'.';
-    }, 'Zwei absolute Töne in der Notensprache der Datei. Leer setzt die Transposition zurück.');
-  return value ? value.split(/\s+/) : null;
+async function selectKey(title, preferred, extra = []) {
+  const ordered = [...keyChoices].sort((a, b) => Number(b.note === preferred?.[0] && b.mode === preferred?.[1]) -
+    Number(a.note === preferred?.[0] && a.mode === preferred?.[1]));
+  const choice = await choose([...ordered, ...extra], title);
+  return choice.reset ? null : [choice.note, choice.mode];
 }
 
-async function transpose() {
+async function selectKeyChange(config, prelude, exporting = false) {
+  if (config.format !== 2) throw new Error('Bitte die Partitur zuerst standardisieren.');
+  const declared = /\\key\s+([a-z]+)\s+\\(major|minor)\b/.exec(prelude)?.slice(1);
+  const reset = !exporting && (config.interval || config.keyChange) ? [{ label: 'Tonhöhenänderung zurücksetzen', reset: true }] : [];
+  const from = await selectKey('Ausgangstonart', config.keyChange?.from ?? declared ?? config.initial?.key, reset);
+  if (!from) return null;
+  const to = await selectKey('Zieltonart', config.keyChange?.to ?? from);
+  const actions = [
+    { label: 'Noten transponieren und Vorzeichen anpassen', notes: true },
+    { label: 'Nur Vorzeichen anpassen (Noten belassen)', notes: false },
+  ];
+  return { from, to, notes: exporting || (await choose(actions, 'Art der Tonhöhenänderung')).notes };
+}
+
+async function transpose(log) {
   const editor = activeScore();
-  const version = editor.document.version;
-  const { config, prelude } = score.read(editor.document.getText());
-  config.interval = await interval(config.interval);
+  const { document } = editor;
+  const version = document.version;
+  const clean = !document.isDirty;
+  const { config, prelude } = score.read(document.getText());
+  const change = await selectKeyChange(config, prelude);
+  config.interval = null;
+  if (change) config.keyChange = change;
+  else delete config.keyChange;
+  await verifyScore(document.fileName, score.serialize(config, prelude), log, 'Tonhöhenänderung mit LilyPond prüfen');
   await editScore(editor, version, config, prelude);
+  const saved = clean && await document.save();
+  await ui.showInformationMessage(saved ? 'Tonhöhenänderung gespeichert. Sie wirkt beim nächsten Rendern.' :
+    'Tonhöhenänderung im Editor übernommen. Bitte vor dem Rendern speichern.');
 }
 
 async function configureBreaks() {
@@ -337,7 +420,6 @@ async function migrate(log) {
       source.replace(/^\uFEFF/, '') !== document.getText().replace(/^\uFEFF/, '')) {
     throw new Error('Die Umstellung benötigt eine aktuelle UTF-8-Datei.');
   }
-  const library = await rehearsalLibrary(filename);
   let config;
   let prelude;
   let lines;
@@ -346,26 +428,30 @@ async function migrate(log) {
     const managed = score.read(document.getText().replace(/^\uFEFF/, ''));
     config = managed.config;
     prelude = managed.prelude;
-    if (config.format === 2) throw new Error('Diese Datei verwendet bereits die kompakte Assistentenvorlage.');
-    config.practice = Boolean(config.library);
-    if (config.practice && !/\\tempo\b/.test(prelude)) {
-      prelude += '\n' + config.prefix + 'Options = #(list #:tempo ' + config.bpm + ')\n';
+    if (config.format !== 2) {
+      config.practice = Boolean(config.library);
+      if (config.practice && !/\\tempo\b/.test(prelude)) {
+        prelude += '\n' + config.prefix + 'Options = #(list #:tempo ' + config.bpm + ')\n';
+      }
+      config.library ??= await rehearsalLibrary(filename);
+      config.format = 2;
+      delete config.bpm;
+      lines = ['Besetzung, Texte und Transposition werden aus der bisherigen Assistentenfassung übernommen.'];
+      replaced = '\nDer bisherige Ausgabeblock wird von der gemeinsamen Bibliothek übernommen.';
+    } else {
+      lines = ['Die Variablenanordnung und das Assistentenformat werden aktualisiert.'];
     }
-    config.library = config.library ?? library;
-    config.format = 2;
-    delete config.bpm;
-    lines = ['Besetzung, Texte und Transposition werden aus der bisherigen Assistentenfassung übernommen.'];
-    replaced = '\nDer bisherige Ausgabeblock wird von der gemeinsamen Bibliothek übernommen.';
   } else {
     const imported = inspect(source);
     if (!imported.music.length) throw new Error('Keine unterstützten benannten Notenblöcke gefunden.');
     config = score.state(imported.prefix);
     prelude = imported.prelude;
+    if (imported.music.includes('global')) config.global = 'global';
     if (imported.hasMarks) {
       prelude += '\n' + config.prefix + 'Options = #(list #:marks rehearsalMarks)\n';
     }
-    config.library = library;
     config.rehearsalIncluded = imported.rehearsalIncluded;
+    if (!config.rehearsalIncluded) config.library = await rehearsalLibrary(filename);
     ensureLibrary(config);
     const ids = await selectedRoles(Object.keys(score.roles), 'Besetzung der neuen Standardpartitur');
     for (const id of ids) {
@@ -390,23 +476,31 @@ async function migrate(log) {
     if (imported.replaced.length) replaced = '\nErsetzt: ' + imported.replaced.join(', ');
   }
   ensureLibrary(config);
+  prelude = format.shorten(prelude, config);
+  stamp(config, document.uri, true);
+  const arranged = format.arrange(prelude, config);
+  if (arranged.conflicts) lines.push('Abhängige LilyPond-Definitionen behalten ihre bisherige Reihenfolge.');
+  prelude = arranged.source;
   const confirm = 'Umstellen und Original sichern';
   if (await ui.showWarningMessage('Partitur auf die Standardvorlage umstellen?', {
     modal: true,
     detail: lines.join('\n') + replaced + '\nDie Originalfassung erhält das Suffix -prvious.',
   }, confirm) !== confirm) throw cancelled;
   const replacement = score.serialize(config, attachLibrary(config, prelude));
-  const verification = await fs.mkdtemp(path.join(os.tmpdir(), 'lilypond-assistent-'));
-  try {
-    await ui.withProgress({ location: vscode.ProgressLocation.Notification, title: 'Standardfassung mit LilyPond prüfen' },
-      () => withScoreCopy(filename, replacement,
-        copy => runLilypond(filename, copy, path.join(verification, 'probe'), log, true)));
-  } finally {
-    await fs.rm(verification, { recursive: true, force: true });
-  }
+  await verifyScore(filename, replacement, log, 'Standardfassung mit LilyPond prüfen');
   const backup = await replaceScore(filename, original, replacement,
     () => !document.isClosed && !document.isDirty && document.version === version);
   await ui.showInformationMessage('Partitur umgestellt. Sicherung: ' + path.basename(backup));
+}
+
+async function verifyScore(filename, content, log, title) {
+  const temporary = await fs.mkdtemp(path.join(os.tmpdir(), 'lilypond-assistent-'));
+  try {
+    await ui.withProgress({ location: vscode.ProgressLocation.Notification, title }, () =>
+      withScoreCopy(filename, content, copy => runLilypond(filename, copy, path.join(temporary, 'probe'), log, true)));
+  } finally {
+    await fs.rm(temporary, { recursive: true, force: true });
+  }
 }
 
 async function withScoreCopy(filename, content, action) {
@@ -454,12 +548,53 @@ async function exportTranspose(log) {
   const { document } = activeScore();
   const filename = document.fileName;
   const { config, prelude } = score.read(document.getText());
-  config.interval = await interval(config.interval);
-  if (!config.interval) throw cancelled;
+  config.keyChange = await selectKeyChange(config, prelude, true);
+  config.interval = null;
   const stem = path.basename(filename, path.extname(filename));
-  const folder = await fs.mkdtemp(path.join(path.dirname(filename), stem + '-transponiert-'));
-  await withScoreCopy(filename, score.serialize(config, prelude),
-    copy => runLilypond(filename, copy, path.join(folder, stem), log));
+  const parent = path.dirname(filename);
+  const prefix = stem + '-transponiert-';
+  const existing = (await fs.readdir(parent, { withFileTypes: true }))
+    .filter(entry => entry.isDirectory() && entry.name.startsWith(prefix))
+    .map(entry => ({ label: entry.name, target: path.join(parent, entry.name) }));
+  const add = { label: 'Weitere Ausgabe hinzufügen', target: null };
+  const action = existing.length ? await choose([add, { label: 'Vorhandene Ausgabe ersetzen' }],
+    'Transponierte Ausgabe') : add;
+  const target = action === add || action.target === null ? null :
+    (existing.length === 1 ? existing[0] : await choose(existing, 'Zu ersetzende Ausgabe')).target;
+  const staged = await fs.mkdtemp(path.join(parent, '.' + prefix));
+  let folder = target;
+  try {
+    await withScoreCopy(filename, score.serialize(config, prelude),
+      copy => runLilypond(filename, copy, path.join(staged, stem), log));
+    if (target) {
+      // Preserve unrelated files that may have been stored next to the generated files.
+      const outputs = await fs.readdir(target, { withFileTypes: true });
+      const generated = entry => entry.isFile() && /\.(?:pdf|midi?)$/i.test(entry.name) &&
+        (entry.name.startsWith(stem + '-') || entry.name.startsWith(stem + '.'));
+      for (const entry of outputs.filter(entry => !generated(entry))) {
+        await fs.cp(path.join(target, entry.name), path.join(staged, entry.name),
+          { recursive: true, force: false, errorOnExist: true, verbatimSymlinks: true });
+      }
+      const previous = staged + '-previous';
+      await fs.rename(target, previous);
+      try {
+        await fs.rename(staged, target);
+      } catch (error) {
+        try {
+          await fs.rename(previous, target);
+        } catch {
+          throw new Error('Die Ausgabe konnte nicht ersetzt werden. Die bisherige Ausgabe liegt unter ' + previous);
+        }
+        throw error;
+      }
+      await fs.rm(previous, { recursive: true, force: true });
+    } else {
+      folder = path.join(parent, path.basename(staged).slice(1));
+      await fs.rename(staged, folder);
+    }
+  } finally {
+    await fs.rm(staged, { recursive: true, force: true });
+  }
   const open = 'Ordner öffnen';
   if (await ui.showInformationMessage('Transponierte Ausgabe erstellt: ' + path.basename(folder), open) === open) {
     await vscode.commands.executeCommand('revealFileInOS', vscode.Uri.file(folder));
@@ -492,7 +627,7 @@ function activate(context) {
     measureHints: () => measureHints(activeScore()),
     add: () => changeParts(true),
     remove: () => changeParts(false),
-    transpose,
+    transpose: () => transpose(log),
     exportTranspose: () => exportTranspose(log),
     migrate: () => migrate(log),
     publish: () => publish(log),

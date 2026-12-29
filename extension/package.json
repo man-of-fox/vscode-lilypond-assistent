@@ -47,7 +47,7 @@
       },
       {
         "command": "lilypondAssistent.migrate",
-        "title": "Partitur standardisieren",
+        "title": "Partitur standardisieren / Format aktualisieren",
         "category": "LilyPond-Assistent"
       },
       {
@@ -106,6 +106,13 @@
           "type": "string",
           "default": "",
           "description": "Pfad zu LilyPond. Leer übernimmt die Einstellung von LilyPond Studio oder verwendet lilypond aus PATH."
+        },
+        "lilypondAssistent.partLayout": {
+          "type": "string",
+          "enum": ["paired", "musicFirst", "lyricsFirst"],
+          "enumDescriptions": ["Je Stimme Noten und Texte", "Alle Noten, dann alle Texte", "Alle Texte, dann alle Noten"],
+          "default": "paired",
+          "description": "Reihenfolge der Definitionen in neuen und standardisierten Partituren. Gespeicherte Partituren behalten ihre Anordnung bis zur Formataktualisierung."
         },
         "lilypondAssistent.rehearsalLibrary": {
           "type": "string",

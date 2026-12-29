@@ -8,7 +8,7 @@ const actionsView = 'lilypondAssistent.editing';
 const command = id => 'lilypondAssistent.' + id;
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
 const actions = [
-  ['migrate', 'Partitur standardisieren', 'symbol-structure'],
+  ['migrate', 'Partitur standardisieren / Format aktualisieren', 'symbol-structure'],
   ['add', 'Stimmen hinzufügen', 'add'],
   ['remove', 'Stimmen entfernen', 'remove'],
   ['transpose', 'Tonhöhe der Partitur ändern', 'arrow-swap'],

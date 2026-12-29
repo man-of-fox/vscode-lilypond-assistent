@@ -36,7 +36,7 @@ function registerNotationCommands(context, withScoreCopy, build, log) {
       : notation.timingEdits(blocks, notation.timingChanges(source, blocks));
     if (!edits.length) {
       await ui.showInformationMessage(kind === 'repeat'
-        ? 'Keine fehlenden, eindeutig zuordenbaren Volta-Wiederholungen gefunden.'
+        ? 'Keine fehlenden, eindeutig zuordenbaren Volta-Wiederholungen oder Alternativen gefunden.'
         : 'Keine fehlenden, eindeutig zuordenbaren Tonart- oder Tempoangaben gefunden.');
       return;
     }
@@ -73,16 +73,14 @@ function registerNotationCommands(context, withScoreCopy, build, log) {
   const provider = {
     async provideCompletionItems(document, cursor, cancellation) {
       const prefix = document.lineAt(cursor.line).text.slice(0, cursor.character);
-      if (!/^[ \t]*(?:\\[a-z]*)?$/i.test(prefix) || cancellation.isCancellationRequested) return;
+      if (!/\\[a-z]*$/i.test(prefix) || cancellation.isCancellationRequested) return;
       const count = prefix.match(/\\[a-z]*$/i)?.[0].length ?? 0;
       const offset = document.offsetAt(cursor) - count;
       const original = document.getText();
       const source = original.slice(0, offset) + ' '.repeat(count) + original.slice(offset + count);
-      // Only positions on a music block that is still being written need a build.
-      if (!/\\repeat\s+volta\b|\\(?:key|tempo)\b/.test(original)) return;
       try {
         if (!notation.blocksIn(source).some(block => !block.lyrics && block.start <= offset &&
-            block.end >= offset && !block.tokens.some(token => token.start >= offset))) return;
+            block.end >= offset)) return;
         let entry = cached.get(document);
         if (!entry || entry.source !== source) {
           entry = { source, analysis: compile(document.fileName, source, true) };
@@ -99,8 +97,15 @@ function registerNotationCommands(context, withScoreCopy, build, log) {
           item.range = new vscode.Range(document.positionAt(offset), cursor);
           item.filterText = result.text;
           if (result.repeat) {
-            item.insertText = new vscode.SnippetString().appendText(result.text + ' {\n\t')
-              .appendTabstop(0).appendText('\n}');
+            const snippet = new vscode.SnippetString().appendText(result.text + ' {\n\t').appendTabstop(1);
+            if (result.endings.length) {
+              snippet.appendText('\n} \\alternative {');
+              for (const [index, label] of result.endings.entries()) {
+                snippet.appendText('\n\t' + (label ? '\\volta ' + label + ' ' : '') + '{ ')
+                  .appendTabstop(index + 2).appendText(' }');
+              }
+            }
+            item.insertText = snippet.appendText('\n}').appendTabstop(0);
           } else {
             item.insertText = result.text;
           }

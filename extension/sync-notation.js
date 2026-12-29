@@ -1,10 +1,11 @@
 'use strict';
 
+const path = require('node:path');
 const { outerLines } = require('./import-score');
 
-const lex = /%\{[\s\S]*?%\}|%[^\r\n]*|"(?:\\.|[^"\\])*"|<<|>>|<[^<>\r\n]+>[^\s{}%<>"\\]*|\\[a-zA-Z][a-zA-Z-]*|[{}]|[^\s{}%<>"\\]+|./gu;
-const separator = /^(?:\||--|__)$/;
-const musicIdentifier = /^\\[a-zA-Z][a-zA-Z-]*$/;
+const lex = /%\{[\s\S]*?%\}|%[^\r\n]*|"(?:\\.|[^"\\])*"|<<|>>|<[^<>\r\n]+>[^\s{}%<>"\\]*|\\[a-zA-Z][a-zA-Z_-]*|[{}\[\]()|~]|[^\s{}\[\]()|~%<>"\\]+|./gu;
+const separator = /^(?:\||--|__|[~()\[\]<>!?.:+-]+)$/;
+const musicIdentifier = /^\\[a-zA-Z][a-zA-Z_-]*$/;
 const toNumber = input => input.split('/').map(Number).reduce((a, b) => a / b);
 const same = (left, right) => Math.abs(left - right) < 1e-8;
 
@@ -50,98 +51,160 @@ function readTiming(source, output, filename) {
     return start;
   });
   const blocks = blocksIn(source);
-  for (const match of output.matchAll(/^LA-TIME\t(\d+)\t(\d+)\t(-?\d+)\t([\d/-]+)\t([\d/-]+)\t([^\r\n]+)$/gm)) {
-    const [, row, column, bar, start, duration, name] = match;
+  const candidates = new Map();
+  const normalized = name => path.resolve(name).normalize('NFC');
+  for (const match of output.matchAll(/^LA-TIME\t(\d+)\t(\d+)\t(-?\d+)\t([\d/-]+)\t([\d/-]+)\t(?:(\d+)\t)?([^\r\n]+)$/gm)) {
+    const [, row, column, bar, start, duration, scoreId = '0', name] = match;
     // The timing mode and the helper include occupy two lines in the copy.
     const line = Number(row) - 3;
-    if (line < 0 || line >= lines.length || name.normalize('NFC') !== filename.normalize('NFC')) continue;
+    if (line < 0 || line >= lines.length || normalized(name) !== normalized(filename)) continue;
     const position = lineOffsets[line] + [...lines[line]].slice(0, Number(column)).join('').length;
     const block = blocks.find(item => position >= item.start && position < item.end);
     if (!block) continue;
     const token = block.tokens.find(item => item.start <= position && position < item.end);
-    if (token) block.events.push({ token, time: toNumber(start), duration: toNumber(duration), bar: Number(bar) });
+    if (!token) continue;
+    if (!candidates.has(scoreId)) candidates.set(scoreId, new Map());
+    const perScore = candidates.get(scoreId);
+    if (!perScore.has(block.name)) perScore.set(block.name, []);
+    perScore.get(block.name).push({ token, time: toNumber(start), duration: toNumber(duration), bar: Number(bar) });
   }
-  for (const block of blocks) {
-    const unique = new Map(block.events.map(event => [event.token.start + ':' + event.time + ':' + event.duration, event]));
-    block.events = [...unique.values()].sort((a, b) => a.token.start - b.token.start);
-    block.ambiguous = block.events.some((event, index, events) => index > 0 &&
+  const results = [...candidates.values()].map(perScore => blocks.map(block => {
+    const observed = perScore.get(block.name) ?? [];
+    const unique = new Map(observed.map(event => [event.token.start + ':' + event.time, event]));
+    const all = [...unique.values()].sort((a, b) => a.token.start - b.token.start);
+    const events = all.filter(event => block.lyrics || !['\\key', '\\tempo'].includes(event.token.text) && event.duration > 0);
+    const ambiguous = events.some((event, index) => index > 0 &&
       (event.time < events[index - 1].time ||
         event.token === events[index - 1].token && !same(event.time, events[index - 1].time)));
-  }
-  return blocks;
+    return { ...block, all, events, ambiguous };
+  }));
+  const coverage = items => items.filter(block => !block.ambiguous && block.events.length).length;
+  return results.sort((a, b) => coverage(b) - coverage(a))[0] ?? blocks;
 }
 
 function repeatSpans(block) {
   const repeats = [];
-  for (const [index, token] of block.tokens.entries()) {
-    if (token.text !== '\\repeat') continue;
-    const [, mode, count, open] = block.tokens.slice(index, index + 4);
-    // One contiguous volta body. Exclude nested repeats and alternative endings.
-    const opening = open?.text === '{' && open.close !== undefined;
-    const close = opening ? block.tokens[open.close - 1] : undefined;
-    if (token.depth !== 1 || mode?.text !== 'volta' || !/^[2-9]\d*$|^1\d+$/.test(count?.text ?? '') ||
-        close?.text !== '}' || block.tokens[open.close]?.text === '\\alternative' ||
-        block.tokens.slice(index + 4, open.close - 1).some(item => ['\\repeat', '\\alternative', '\\volta', '<<'].includes(item.text))) {
-      return null;
-    }
-    const notes = block.events.filter(event => event.token.start >= open.end && event.token.end <= close.start);
+  const tokens = block.tokens;
+  const closing = open => open?.text === '{' && open.close !== undefined ? tokens[open.close - 1] : null;
+  const span = (start, end) => {
+    const notes = block.events.filter(event => event.token.start >= start && event.token.end <= end);
     if (!notes.length) return null;
-    repeats.push({
-      block, count: Number(count.text), start: notes[0].time, bar: notes[0].bar,
-      end: Math.max(...notes.map(event => event.time + event.duration)),
-      lastAttack: notes.at(-1).time, from: token.start, to: close.end,
-    });
+    return {
+      start: notes[0].time, bar: notes[0].bar,
+      end: Math.max(...notes.map(event => event.time + event.duration)), lastAttack: notes.at(-1).time,
+    };
+  };
+  for (const [index, token] of tokens.entries()) {
+    if (token.text !== '\\repeat' || token.depth !== 1) continue;
+    const [, mode, count, open] = tokens.slice(index, index + 4);
+    const close = closing(open);
+    if (!close || mode?.text !== 'volta' || !/^\d+$/.test(count?.text ?? '') || Number(count.text) < 2) continue;
+    const embedded = tokens.findIndex((item, position) => position > index + 3 && position < open.close - 1 &&
+      item.depth === 2 && item.text === '\\alternative');
+    const trailing = tokens[open.close]?.text === '\\alternative' ? open.close : -1;
+    const alternative = embedded >= 0 ? embedded : trailing;
+    const body = span(open.end, embedded >= 0 ? tokens[embedded].start : close.start);
+    if (!body || tokens.some(item => item.start > open.start && item.start < close.start && item.text === '\\repeat')) continue;
+    const pieces = [body];
+    let last = close;
+    if (alternative >= 0) {
+      const altOpen = tokens[alternative + 1];
+      const altClose = closing(altOpen);
+      if (!altClose || embedded >= 0 && tokens[altOpen.close] !== close) continue;
+      let position = alternative + 2;
+      while (position < altOpen.close - 1) {
+        const labelled = tokens[position]?.text === '\\volta';
+        const label = labelled ? tokens[position + 1]?.text : null;
+        const ending = tokens[position + (labelled ? 2 : 0)];
+        const end = closing(ending);
+        if (!end || labelled && !/^\d+(?:,\d+)*$/.test(label ?? '')) break;
+        const notes = span(ending.end, end.start);
+        if (!notes || !same(pieces.at(-1).end, notes.start)) break;
+        pieces.push({ ...notes, label });
+        position = ending.close;
+      }
+      if (pieces.length === 1 || position !== altOpen.close - 1) continue;
+      if (trailing >= 0) last = altClose;
+    }
+    const headers = [null, ...pieces.slice(1).map(piece => piece.label)];
+    repeats.push({ block, mode: mode.text, count: Number(count.text), start: body.start, bar: body.bar,
+      end: pieces.at(-1).end, pieces, headers, close, from: token.start, to: last.end });
   }
   return repeats;
 }
 
 function repeatedSections(blocks) {
-  const all = blocks.filter(block => !block.lyrics && !block.ambiguous)
-    .flatMap(block => repeatSpans(block) ?? []);
-  const compatible = all.filter(item => !all.some(other =>
-    item.start < other.end && other.start < item.end &&
-    !(same(item.start, other.start) && same(item.end, other.end) && item.count === other.count)));
-  return compatible.filter((item, index) => compatible.findIndex(other => same(other.start, item.start)) === index);
+  const all = blocks.filter(block => !block.lyrics && !block.ambiguous).flatMap(repeatSpans);
+  const compatible = (a, b) => {
+    if (!same(a.start, b.start) || a.count !== b.count) return false;
+    const shared = Math.min(a.pieces.length, b.pieces.length);
+    return (a.pieces.length === b.pieces.length || shared === 1) &&
+      a.pieces.slice(0, shared).every((piece, index) =>
+        same(piece.end, b.pieces[index].end) && a.headers[index] === b.headers[index]);
+  };
+  const repeats = all.filter(item => !all.some(other =>
+    item.start < other.end && other.start < item.end && !compatible(item, other)))
+    .sort((a, b) => b.pieces.length - a.pieces.length || a.start - b.start);
+  return repeats.filter((item, index) => repeats.findIndex(other => same(other.start, item.start)) === index)
+    .sort((a, b) => a.start - b.start);
+}
+
+function pieceBounds(block, piece, after = 0) {
+  const events = block.events.filter(event => event.time >= piece.start - 1e-8 && event.time < piece.end - 1e-8);
+  if (!events.length || !same(events[0].time, piece.start) || events.some(event => event.token.depth !== 1)) return null;
+  const first = events[0].token;
+  const last = events.at(-1).token;
+  const previous = block.events.findLast(event => event.time < piece.start - 1e-8);
+  const next = block.events.find(event => event.time >= piece.end - 1e-8);
+  const middle = block.tokens.filter(token => token.start >= first.start && token.end <= last.end);
+  if (middle.some(token => ['\\repeat', '\\alternative', '\\volta', '<<', '>>'].includes(token.text))) return null;
+  if (previous && block.tokens.some(token => token.start >= Math.max(after, previous.token.end) && token.end <= first.start &&
+      !separator.test(token.text))) return null;
+  if (block.lyrics) {
+    if (next ? !same(next.time, piece.end) : !same(events.at(-1).time, piece.lastAttack)) return null;
+  } else if (!same(Math.max(...events.map(event => event.time + event.duration)), piece.end) ||
+      previous && previous.time + previous.duration > piece.start + 1e-8) return null;
+  // Include bar checks, ties and simple articulation suffixes with the preceding note.
+  const tail = block.tokens.filter(token => token.start >= last.end && token.end <= (next?.token.start ?? block.end));
+  if (tail.some(token => !separator.test(token.text))) return null;
+  return [first.start, tail.at(-1)?.end ?? last.end];
 }
 
 function repeatEdits(blocks, sections) {
   const edits = [];
   for (const block of blocks) {
-    if (block.ambiguous || !block.events.length ||
-        block.lyrics && block.tokens.some(token => ['\\repeat', '\\skip', '\\lyricsto', '\\set'].includes(token.text) &&
-          !(token.text === '\\set' && block.tokens[block.tokens.indexOf(token) + 1]?.text === 'stanza'))) continue;
+    if (block.ambiguous || !block.events.length) continue;
     const existing = repeatSpans(block);
-    if (!existing) continue;
     for (const section of sections) {
-      if (existing.some(item => item.start < section.end && section.start < item.end)) continue;
-      const events = block.events.filter(event => event.time >= section.start && event.time < section.end);
-      if (!events.length || !same(events[0].time, section.start) || events.some(event => event.token.depth !== 1)) continue;
-      const first = events[0].token;
-      const last = events.at(-1).token;
-      const previous = block.events.findLast(event => event.time < section.start);
-      const next = block.events.find(event => event.time >= section.end);
-      const middle = block.tokens.filter(token => token.start >= first.start && token.end <= last.end);
-      if (middle.some(token => ['\\repeat', '\\alternative', '\\volta', '<<', '>>'].includes(token.text))) continue;
-      if (previous && block.tokens.some(token => token.start >= previous.token.end && token.end <= first.start &&
-          !separator.test(token.text))) continue;
-      if (block.lyrics) {
-        if (next ? !same(next.time, section.end) : !same(events.at(-1).time, section.lastAttack)) continue;
-      } else {
-        if (!same(Math.max(...events.map(event => event.time + event.duration)), section.end) ||
-            previous && previous.time + previous.duration > section.start + 1e-8) continue;
+      const overlapping = existing.filter(item => item.start < section.end && section.start < item.end);
+      const partial = overlapping.length === 1 ? overlapping.find(item => section.pieces.length > 1 &&
+        item.pieces.length === 1 && item.count === section.count && same(item.start, section.start) &&
+        same(item.end, section.pieces[0].end)) : undefined;
+      if (overlapping.length && !partial) continue;
+      const bounds = section.pieces.map((piece, index) => partial && index === 0 ?
+        [partial.from, partial.close.start] : pieceBounds(block, piece, partial?.close.end));
+      if (bounds.some(bound => !bound)) continue;
+      const description = '\\repeat ' + section.mode + ' ' + section.count;
+      const insertions = partial ? [] : [[bounds[0][0], description + ' { '], [bounds[0][1], ' }']];
+      if (bounds.length > 1) {
+        const labelled = section.headers.some(Boolean);
+        if (labelled && !partial) insertions[1][1] = ' ';
+        // In the legacy syntax the alternative follows the closing brace. LilyPond
+        // also accepts labelled endings in that form, so an existing body stays intact.
+        for (const [index, [start, end]] of bounds.slice(1).entries()) {
+          const label = section.headers[index + 1];
+          const opening = (index === 0 ? '\\alternative { ' : '') + (label ? '\\volta ' + label + ' ' : '') + '{ ';
+          const final = index === bounds.length - 2 ? (labelled && !partial ? ' } }' : ' }') : '';
+          insertions.push([start, ' ' + opening], [end, ' }' + final]);
+        }
       }
-      const tail = block.tokens.filter(token => token.start >= last.end && token.end <= (next?.token.start ?? block.end));
-      if (tail.some(token => !separator.test(token.text))) continue;
-      edits.push({
-        block, bar: section.bar, description: '\\repeat volta ' + section.count,
-        insertions: [[first.start, '\\repeat volta ' + section.count + ' { '], [tail.at(-1)?.end ?? last.end, ' }']],
-      });
+      edits.push({ block, bar: section.bar, description: description + (bounds.length > 1 ? ' mit \\alternative' : ''), insertions });
     }
   }
   return edits;
 }
 
-const directives = /\\(?:key\s+[a-zA-Z]+\s+\\(?:major|minor)|tempo\s+(?:"(?:\\.|[^"\\])*"\s*)?\d+\.*\s*=\s*\d+(?:\s*[-–]\s*\d+)?)/g;
+const directives = /\\(?:(?<key>key)\s+[a-zA-Z]+\s+\\[a-zA-Z]+|(?<tempo>tempo)(?:\s+"(?:\\.|[^"\\])*"(?:\s+\d+\.*\s*=\s*\d+(?:\s*[-–]\s*\d+)?)?|\s+\d+\.*\s*=\s*\d+(?:\s*[-–]\s*\d+)?)|(?<time>time)\s+\d+\/\d+|(?<named>clef|bar|barLabel)\s+(?:"(?:\\.|[^"\\])*"|[a-zA-Z][a-zA-Z_\d-]*)|(?<mark>mark)(?:\s+\\default|\s+"(?:\\.|[^"\\])*"))/g;
 
 function timingChanges(source, blocks) {
   const changes = [];
@@ -149,34 +212,66 @@ function timingChanges(source, blocks) {
     for (const match of source.slice(block.start, block.end).matchAll(directives)) {
       const position = block.start + match.index;
       const token = block.tokens.find(item => item.start === position);
-      if (!token || token.depth !== 1) continue;
+      if (!token) continue;
+      const previous = block.events.findLast(event => event.token.start < position);
       const next = block.events.find(event => event.token.start >= position + match[0].length);
-      // Without a following event only leading declarations have a known time.
-      const following = block.tokens.filter(item => item.start >= position + match[0].length && item.start < (next?.token.start ?? block.end));
-      if (following.some(item => /^(?:r|s|R)[\d.*]+$|^\\skip$/.test(item.text))) continue;
-      if (!next && block.tokens.some(item => item.start < position && /^(?:r|s|R)[\d.*]+$|^\\skip$/.test(item.text))) continue;
-      const text = match[0].replace(/\s+/g, ' ');
-      changes.push({ block, text, kind: text.startsWith('\\key') ? 'key' : 'tempo', time: next?.time ?? 0, bar: next?.bar ?? 1 });
+      const observed = (block.all ?? []).filter(event => event.token === token);
+      const end = previous ? previous.time + previous.duration : 0;
+      const time = observed[0]?.time ?? next?.time ?? end;
+      if (observed.some(event => !same(event.time, time)) ||
+          !observed.length && previous && next && !same(end, next.time)) continue;
+      const text = match[0].replace(/"(?:\\.|[^"\\])*"|\s+/g, value => value.startsWith('"') ? value : ' ');
+      const [, command] = /^\\([a-zA-Z]+)/.exec(text);
+      changes.push({ block, text, kind: command, position, length: match[0].length, time, bar: observed[0]?.bar ?? next?.bar ?? previous?.bar ?? 1 });
     }
   }
   return changes;
 }
 
-function relevantChanges(block, changes) {
-  const references = new Set(block.tokens.filter(token => musicIdentifier.test(token.text)).map(token => token.text.slice(1)));
-  const possible = changes.filter(change => change.block !== block && !changes.some(other =>
-    other.kind === change.kind && same(other.time, change.time) &&
-    (other.block === block || references.has(other.block.name) || other.text !== change.text)));
+function relevantChanges(block, changes, blocks, samePlace = (a, b) => same(a.time, b.time)) {
+  const referenced = new Set([block.name]);
+  function visit(item) {
+    for (const token of item.tokens.filter(t => musicIdentifier.test(t.text))) {
+      const name = token.text.slice(1);
+      const target = blocks.find(candidate => candidate.name === name);
+      if (target && !referenced.has(name)) {
+        referenced.add(name);
+        visit(target);
+      }
+    }
+  }
+  visit(block);
+  const possible = changes.filter(change => !referenced.has(change.block.name) && !changes.some(other =>
+    other.kind === change.kind && samePlace(other, change) &&
+    (referenced.has(other.block.name) || other.text !== change.text)));
   return possible.filter((change, index) => possible.findIndex(other =>
-    other.kind === change.kind && same(other.time, change.time)) === index);
+    other.kind === change.kind && samePlace(other, change)) === index);
 }
 
 function timingEdits(blocks, changes) {
-  return blocks.filter(block => !block.lyrics && !block.ambiguous).flatMap(block => relevantChanges(block, changes)
-    .flatMap(change => {
-      const event = block.events.find(event => same(event.time, change.time));
-      if (!event || event.token.depth !== 1) return [];
+  const timing = changes.filter(change => ['key', 'tempo'].includes(change.kind));
+  return blocks.filter(block => !block.lyrics && !block.ambiguous && block.events.length).flatMap(block =>
+    relevantChanges(block, timing, blocks).flatMap(change => {
+      const event = block.events.find(item => same(item.time, change.time));
+      if (!event) return [];
+      // Insert before a rhythmic event, never inside a chord or simultaneous passage.
+      if (block.tokens.some(token => token.text === '<<' && token.start < event.token.start &&
+        !block.tokens.some(end => end.text === '>>' && end.start > token.start && end.start < event.token.start))) return [];
       return [{ block, bar: change.bar, description: change.text, insertions: [[event.token.start, change.text + ' ']] }];
+    }));
+}
+
+function otherCommands(blocks, changes) {
+  const structural = new Set(['\\repeat', '\\alternative', '\\volta', '\\key', '\\tempo', '\\major', '\\minor',
+    '\\relative', '\\fixed', '\\absolute', '\\lyricmode', '\\include']);
+  return blocks.filter(block => !block.lyrics && !block.ambiguous && block.events.length).flatMap(block =>
+    block.tokens.filter(token => musicIdentifier.test(token.text) && !structural.has(token.text)).flatMap(token => {
+      if (changes.some(change => change.block === block && change.position <= token.start &&
+        change.position + change.length > token.start)) return [];
+      const next = block.events.find(event => event.token.start >= token.end);
+      const previous = block.events.findLast(event => event.token.end <= token.start);
+      const event = next ?? previous;
+      return event ? [{ block, text: token.text, kind: token.text, time: event.time, bar: event.bar }] : [];
     }));
 }
 
@@ -185,16 +280,14 @@ function completionAt(blocks, sections, changes, offset) {
   if (!block || block.lyrics || block.ambiguous) return [];
   const previous = block.events.findLast(event => event.token.end <= offset);
   const next = block.events.find(event => event.token.start >= offset);
-  // Suggest new scaffolding only at the end of the music entered so far.
-  if (next || block.tokens.some(token => token.start >= offset) ||
-      block.tokens.some(token => token.start >= (previous?.token.end ?? block.start) &&
-        token.end <= offset && !separator.test(token.text) && !musicIdentifier.test(token.text))) return [];
-  const time = previous ? previous.time + previous.duration : 0;
+  const time = next?.time ?? (previous ? previous.time + previous.duration : 0);
+  const bar = next?.bar ?? previous?.bar ?? 1;
+  const result = relevantChanges(block, [...changes, ...otherCommands(blocks, changes)], blocks, (a, b) => a.bar === b.bar)
+    .filter(change => change.bar === bar || !next && same(change.time, time));
   const existing = repeatSpans(block);
-  const repeat = existing && sections.find(section => same(section.start, time) &&
+  const repeat = sections.find(section => (next ? section.bar === bar : same(section.start, time)) &&
     !existing.some(item => item.start <= time && time < item.end));
-  const result = relevantChanges(block, changes).filter(change => same(change.time, time));
-  if (repeat) result.unshift({ text: '\\repeat volta ' + repeat.count, bar: repeat.bar, repeat: true });
+  if (repeat) result.unshift({ text: '\\repeat ' + repeat.mode + ' ' + repeat.count, bar: repeat.bar, repeat: true, endings: repeat.headers.slice(1) });
   return result;
 }
 

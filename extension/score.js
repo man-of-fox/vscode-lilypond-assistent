@@ -48,6 +48,38 @@ const identifier = /^[a-zA-Z][a-zA-Z_-]*$/;
 const pitch = /^[a-zA-Z]+(?:'+|,+)?$/;
 const quote = value => JSON.stringify(value);
 const ref = name => '\\' + name;
+const layouts = ['paired', 'musicFirst', 'lyricsFirst'];
+const group = id => id === 'piano' ? 'Instrumente' : id.startsWith('solo') ? 'Solo' : 'Chor';
+const groups = ['Solo', 'Chor', 'Instrumente'];
+const variable = (config, suffix) => config.prefix +
+  (/^la[A-Z]*$/.test(config.prefix) ? suffix[0].toUpperCase() + suffix.slice(1) : suffix);
+
+function partOrder(config) {
+  const ids = [...new Set([...(config.order ?? []), ...Object.keys(roles)])].filter(id => config.parts[id]);
+  return groups.flatMap(label => ids.filter(id => group(id) === label));
+}
+
+function definitions(config) {
+  const pairs = partOrder(config).map(id => {
+    const part = config.parts[id];
+    return id === 'piano' ? [[part.right, part.left], []] : [[part.music], part.lyrics];
+  });
+  const music = pairs.flatMap(([notes]) => notes);
+  const lyrics = pairs.flatMap(([, texts]) => texts);
+  if (config.layout === 'musicFirst') return [...music, ...lyrics];
+  if (config.layout === 'lyricsFirst') return [...lyrics, ...music];
+  return pairs.flat(2);
+}
+
+function keySpec([note, mode]) {
+  const [base] = note;
+  const alteration = note.endsWith('is') ? 1 : /^[a-g](?:es|s)$/.test(note) ? -1 : 0;
+  return '(' + ['cdefgab'.indexOf(base), alteration, mode].join(' ') + ')';
+}
+
+function validKey(key) {
+  return Array.isArray(key) && key.length === 2 && keys.some(pair => pair.every((value, i) => value === key[i]));
+}
 
 function state(prefix) {
   return {
@@ -56,7 +88,13 @@ function state(prefix) {
   };
 }
 
-function addPart(config, id, verses = 0, global = null, time = null) {
+function addPart(config, id, verses = 0, global = null, time = null, reserved = new Set()) {
+  const available = base => {
+    let name = base;
+    while (reserved.has(name)) name += 'X';
+    reserved.add(name);
+    return name;
+  };
   const part = {};
   const definition = (name, [, clef, anchor]) => {
     return [
@@ -71,15 +109,15 @@ function addPart(config, id, verses = 0, global = null, time = null) {
   if (id === 'piano') {
     config.parts[id] = part;
     return Object.entries(hands).map(([key, spec]) => {
-      part[key] = config.prefix + key;
+      part[key] = available(variable(config, key));
       return definition(part[key], spec);
     }).join('\n\n');
   }
-  part.music = config.prefix + id;
+  part.music = available(variable(config, id));
   part.lyrics = [];
   const blocks = [definition(part.music, roles[id])];
   for (let index = 0; index < Math.abs(verses); index++) {
-    const name = part.music + 'Text' + String.fromCharCode(65 + index);
+    const name = available(part.music + 'Text' + String.fromCharCode(65 + index));
     part.lyrics.push(name);
     blocks.push([
       name + ' = \\lyricmode {',
@@ -104,7 +142,8 @@ function renderLegacy(config) {
     return alias;
   };
 
-  for (const [id, [label, clef]] of Object.entries(roles)) {
+  for (const id of partOrder(config)) {
+    const [label, clef] = roles[id];
     const part = parts[id];
     if (!part || part.inactive) continue;
     if (id === 'piano') {
@@ -166,7 +205,7 @@ function renderLegacy(config) {
 function render(config) {
   if (config.format !== 2) return renderLegacy(config);
   const parts = [];
-  for (const id of Object.keys(roles)) {
+  for (const id of partOrder(config)) {
     const part = config.parts[id];
     if (!part || part.inactive) continue;
     const role = id.replace(/[A-Z]/g, letter => '-' + letter.toLowerCase());
@@ -176,6 +215,10 @@ function render(config) {
   const options = [];
   if (!config.practice) options.push('#:practice #f');
   if (config.interval) options.push("#:transpose '(" + config.interval.map(quote).join(' ') + ')');
+  if (config.keyChange) {
+    const { from, to, notes } = config.keyChange;
+    options.push("#:key-change '(" + keySpec(from) + ' ' + keySpec(to) + ' ' + (notes ? '#t' : '#f') + ')');
+  }
   if (config.breaks) {
     const { every, shifts, resume, strict } = config.breaks;
     const offsets = shifts.map(([bar, offset]) => '(' + bar + ' . ' + offset + ')').join(' ');
@@ -186,7 +229,7 @@ function render(config) {
   return [
     outputMarker,
     ...(config.breaks?.include ? ['\\include ' + quote(config.breaks.include)] : []),
-    "$(apply rehearsal-score '(" + parts.join(' ') + ") " + argumentsList + ")",
+    "#(apply rehearsal-score '(" + parts.join(' ') + ") " + argumentsList + ")",
     '',
   ].join('\n');
 }
@@ -224,6 +267,11 @@ function read(source) {
       !(config.library === null || typeof config.library === 'string') ||
       !(config.interval === null || Array.isArray(config.interval) &&
         config.interval.length === 2 && config.interval.every(note => typeof note === 'string' && pitch.test(note))) ||
+      config.layout !== undefined && !layouts.includes(config.layout) ||
+      config.order !== undefined && (!Array.isArray(config.order) ||
+        config.order.some(id => !Object.hasOwn(config.parts, id)) || new Set(config.order).size !== config.order.length) ||
+      config.keyChange !== undefined && (!validKey(config.keyChange?.from) || !validKey(config.keyChange?.to) ||
+        typeof config.keyChange?.notes !== 'boolean') ||
       config.breaks !== undefined && !validBreaks(config.breaks) ||
       !sections.some(([, part]) => part && !part.inactive) ||
       sections.some(([id, part]) => !Object.hasOwn(roles, id) || !part ||
@@ -233,10 +281,11 @@ function read(source) {
     throw new Error('Die Konfiguration am Anfang der Partitur ist ungültig.');
   }
   const generated = lines.indexOf(outputMarker, 1);
-  if (generated < 0 || lines.slice(generated).join('\n').trimEnd() !== render(config).trimEnd()) {
+  const output = lines.slice(generated).join('\n').replace(/^\$\(apply rehearsal-score /m, '#(apply rehearsal-score ');
+  if (generated < 0 || output.trimEnd() !== render(config).trimEnd()) {
     throw new Error('Der automatisch erzeugte Ausgabeblock wurde geändert. Bitte die Änderungen zuerst in den editierbaren Teil verschieben.');
   }
   return { config, prelude: lines.slice(1, generated).join('\n') };
 }
 
-module.exports = { roles, hands, presets, keys, pitch, quote, metadata, state, addPart, serialize, read, validBreaks };
+module.exports = { roles, hands, presets, keys, pitch, quote, metadata, layouts, group, partOrder, definitions, variable, state, addPart, serialize, read, validBreaks };

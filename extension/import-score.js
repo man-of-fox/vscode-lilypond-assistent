@@ -138,8 +138,8 @@ function inspect(source) {
   }
   const sources = [...labels].filter(([, kind]) => kind);
   // A fresh prefix keeps the original variable names and their dependencies intact.
-  let prefix = 'assistent';
-  while (source.includes(prefix)) prefix += 'A';
+  let prefix = 'la';
+  while (labels.has(prefix + 'Options')) prefix += 'A';
   return {
     prefix,
     prelude: prelude.filter(item => retained.has(item)).map(item => item.text).join('').trimEnd() + '\n',
