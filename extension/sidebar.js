@@ -78,7 +78,7 @@ class ScoreBrowser {
     }
     if (item.kind === 'group') {
       return item.files.map(label => ({
-        kind: 'output', label, uri: vscode.Uri.joinPath(item.folder, label),
+        kind: 'output', label, uri: vscode.Uri.joinPath(item.folder, label), parent: item,
         root: item.root, source: item.source, category: item.category,
       }));
     }
@@ -87,22 +87,42 @@ class ScoreBrowser {
     const files = [];
     for (const [label, type] of await this.entries(item.uri)) {
       if (type & vscode.FileType.Directory) {
-        result.push({ kind: 'folder', label, uri: vscode.Uri.joinPath(item.uri, label), root: item.root });
+        result.push({ kind: 'folder', label, uri: vscode.Uri.joinPath(item.uri, label), root: item.root, parent: item });
       } else if (type & vscode.FileType.File) {
         files.push(label);
       }
     }
     for (const [label, groups] of groupOutputs(files)) {
       const uri = vscode.Uri.joinPath(item.uri, label);
-      result.push({ kind: 'score', label, uri, source: uri, root: item.root });
+      result.push({ kind: 'score', label, uri, source: uri, root: item.root, parent: item });
       for (const [category, outputs] of Object.entries(groups)) {
         if (outputs.length) result.push({
-          kind: 'group', label: category, files: outputs, folder: item.uri,
+          kind: 'group', label: category, files: outputs, folder: item.uri, parent: item,
           root: item.root, source: uri, category,
         });
       }
     }
     return result;
+  }
+
+  getParent(item) {
+    return item.parent;
+  }
+
+  async findScore(uri) {
+    if (uri.scheme !== 'file' || !/\.ly$/i.test(uri.fsPath)) return;
+    const root = vscode.workspace.getWorkspaceFolder(uri);
+    if (!root || root.uri.scheme !== 'file') return;
+    const segments = path.relative(root.uri.fsPath.normalize('NFC'), uri.fsPath.normalize('NFC')).split(path.sep);
+    let item = { kind: 'root', uri: root.uri, root: root.uri, label: root.name };
+    for (const [index, segment] of segments.entries()) {
+      if (!segment || segment.startsWith('.')) return;
+      const kind = index === segments.length - 1 ? 'score' : 'folder';
+      item = (await this.getChildren(item)).find(child =>
+        child.kind === kind && child.label.normalize('NFC') === segment.normalize('NFC'));
+      if (!item) return;
+    }
+    return item;
   }
 
   getTreeItem(item) {
@@ -143,6 +163,22 @@ function registerSidebar(context) {
       },
     },
   });
+  let revealRequest = 0;
+  async function revealActiveScore() {
+    const request = ++revealRequest;
+    const uri = vscode.window.activeTextEditor?.document.uri;
+    if (!uri || !view.visible) return;
+    try {
+      const item = await browser.findScore(uri);
+      if (item && request === revealRequest && view.visible) {
+        await view.reveal(item, { select: true, focus: false });
+      }
+    } catch (error) {
+      // The tree may have been refreshed or disposed while resolving the item.
+      if (request === revealRequest && view.visible) console.warn('LilyPond-Assistent:', error);
+    }
+  }
+
   const files = vscode.workspace.createFileSystemWatcher('**/*');
   let timer;
   const refresh = () => {
@@ -152,9 +188,17 @@ function registerSidebar(context) {
   const refreshForPath = uri => {
     if (!path.basename(uri.fsPath).startsWith('.')) refresh();
   };
-  context.subscriptions.push(browser, view, editing, files, { dispose: () => clearTimeout(timer) },
+  context.subscriptions.push(browser, view, editing, files, {
+    dispose() {
+      ++revealRequest;
+      clearTimeout(timer);
+    },
+  },
+    vscode.window.onDidChangeActiveTextEditor(revealActiveScore),
+    view.onDidChangeVisibility(revealActiveScore),
     vscode.workspace.onDidChangeWorkspaceFolders(refresh),
     files.onDidCreate(refreshForPath), files.onDidDelete(refreshForPath));
+  void revealActiveScore();
   return { browser, view };
 }
 
